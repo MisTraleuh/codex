@@ -91,6 +91,7 @@ pub(in crate::transcript_view) fn visible_requests(
         .take_while(move |image| image.label.start <= end)
         .map(|image| &image.request)
         .chain(layout.tool_image.as_deref())
+        .chain(super::attachments::requests(layout))
 }
 
 pub(in crate::transcript_view) fn regions(
@@ -122,6 +123,7 @@ pub(in crate::transcript_view) fn regions(
                 }),
         )
         .chain(trailing)
+        .chain(super::attachments::regions(layout))
 }
 
 /// Dragging past a preview's first row includes its label, even for a one-row image.

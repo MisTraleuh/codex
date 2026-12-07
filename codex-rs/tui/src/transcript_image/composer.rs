@@ -24,11 +24,11 @@ use crate::pets::ImageProtocol;
 use crate::tui::FrameRequester;
 
 // Six columns by three rows is square with typical 8 × 16 pixel cells.
-const WIDTH: u16 = 6;
-const HEIGHT: u16 = 3;
+pub(crate) const WIDTH: u16 = 6;
+pub(crate) const HEIGHT: u16 = 3;
 
-#[derive(Clone, Copy, PartialEq)]
-struct TileStyle {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TileStyle {
     protocol: ImageProtocol,
     cell_size: (u32, u32),
     background: (u8, u8, u8),
@@ -51,17 +51,7 @@ impl ComposerImages {
         previous: Option<Self>,
         frames: &FrameRequester,
     ) -> Option<Self> {
-        // Kitty can scale a nominal raster into its cell placement. Sixel needs physical pixels.
-        let cell_size =
-            cell_size.or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
-        let background = crate::terminal_palette::default_bg()
-            .map(crate::style::user_message_bg_rgb)
-            .unwrap_or((48, 48, 48));
-        let style = TileStyle {
-            protocol,
-            cell_size,
-            background,
-        };
+        let style = TileStyle::for_terminal(protocol, cell_size)?;
         if previous.as_ref().is_some_and(|old| old.style == style) {
             return previous;
         }
@@ -165,7 +155,23 @@ impl ComposerImages {
 }
 
 impl TileStyle {
-    fn tile_size(&self) -> Option<(u32, u32)> {
+    pub(crate) fn for_terminal(
+        protocol: ImageProtocol,
+        cell_size: Option<(u32, u32)>,
+    ) -> Option<Self> {
+        // Kitty scales a nominal raster; Sixel needs the physical cell dimensions.
+        let cell_size =
+            cell_size.or_else(|| (protocol != ImageProtocol::Sixel).then_some((8, 16)))?;
+        Some(Self {
+            protocol,
+            cell_size,
+            background: crate::terminal_palette::default_bg()
+                .map(crate::style::user_message_bg_rgb)
+                .unwrap_or((48, 48, 48)),
+        })
+    }
+
+    pub(crate) fn tile_size(&self) -> Option<(u32, u32)> {
         let (cell_width, cell_height) = self.cell_size;
         let width = u32::from(WIDTH) * cell_width;
         let height = u32::from(HEIGHT) * cell_height;
@@ -177,7 +183,11 @@ impl TileStyle {
         Some(((width / scale).max(3), (height / scale).max(3)))
     }
 
-    fn make_tile(&self, preview: &Preview, (width, height): (u32, u32)) -> TranscriptImage {
+    pub(crate) fn make_tile(
+        &self,
+        preview: &Preview,
+        (width, height): (u32, u32),
+    ) -> TranscriptImage {
         let (cell_width, cell_height) = self.cell_size;
         let pixels = preview.thumbnail(width - 2, height - 2).into_rgba8();
         let (r, g, b) = self.background;
@@ -216,7 +226,7 @@ impl TileStyle {
     }
 }
 
-fn visible_thumbnails(width: u16, count: usize) -> (usize, usize) {
+pub(crate) fn visible_thumbnails(width: u16, count: usize) -> (usize, usize) {
     let mut visible = ((usize::from(width) + 1) / usize::from(WIDTH + 1)).min(count);
     while visible > 0 && visible < count {
         let badge = 2 + (count - visible).ilog10() as usize;

@@ -71,6 +71,7 @@ pub(crate) enum PreviewKind {
     Inspected,
     Generated,
     Inline,
+    Attachment(composer::TileStyle),
 }
 
 impl TranscriptImage {
@@ -114,12 +115,24 @@ impl PreparedImage {
         if columns == 0 {
             return None;
         }
+        if let PreviewKind::Attachment(style) = kind {
+            if columns < composer::WIDTH {
+                return None;
+            }
+            let image = Arc::new(style.make_tile(preview, style.tile_size()?));
+            return Some(Self {
+                source_size: preview.size,
+                content_size: image.pixels.dimensions(),
+                image,
+            });
+        }
         // Sixel paints physical pixels. Guessing could paint outside the reserved rows.
         let (cell_width, cell_height) = match protocol {
             ImageProtocol::Sixel => cell_size?,
             ImageProtocol::Kitty | ImageProtocol::KittyLocalFile => match kind {
                 PreviewKind::Inspected => (8, 16),
                 PreviewKind::Generated | PreviewKind::Inline => cell_size.unwrap_or((8, 16)),
+                PreviewKind::Attachment(_) => unreachable!(),
             },
         };
         let (width, height) = preview.size;
@@ -159,6 +172,7 @@ impl PreparedImage {
                 };
                 (columns, max_width, max_height)
             }
+            (_, PreviewKind::Attachment(_)) => unreachable!(),
         };
         let max_width = u32::from(columns).saturating_mul(cell_width).min(max_width);
         let max_height = max_height.min(crate::image_decode::MAX_PREVIEW_EDGE);
