@@ -2373,7 +2373,7 @@ async fn submitted_attachment_thumbnails_remain_above_the_sent_prompt() -> Resul
             }
             frames.recv().await.unwrap();
         }
-        anyhow::Ok(())
+        Ok::<(), color_eyre::Report>(())
     })
     .await??;
     let draft_pixels = tui.retained_images[0].image.pixels.clone();
@@ -2402,7 +2402,7 @@ async fn submitted_attachment_thumbnails_remain_above_the_sent_prompt() -> Resul
             );
             frames.recv().await.unwrap();
         }
-        anyhow::Ok(())
+        Ok::<(), color_eyre::Report>(())
     })
     .await??;
     assert_eq!(tui.retained_images.len(), 1);
