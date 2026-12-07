@@ -17,6 +17,9 @@ pub(super) mod images;
 #[path = "text_logical.rs"]
 mod logical;
 
+#[path = "text_attachments.rs"]
+pub(super) mod attachments;
+
 #[path = "text_tabs.rs"]
 mod tabs;
 
@@ -57,8 +60,9 @@ pub(crate) struct TextLayout {
     pub(super) image: Option<std::sync::Arc<crate::transcript_image::TranscriptImage>>,
     pub(super) tool_image: Option<Box<super::image_requests::Request>>,
     pub(super) image_left_aligned: bool,
-    pub(super) has_markdown_images: bool,
+    pub(super) has_inline_images: bool,
     inline_images: Vec<images::InlineImage>,
+    attachments: Option<attachments::AttachmentStrip>,
     // Embedded images occupy presentation rows. Their distance from the end
     // stays fixed when a leading separator or disclosure is inserted.
     pub(crate) embedded_images: Vec<(usize, u16, Arc<crate::transcript_image::TranscriptImage>)>,
@@ -233,20 +237,25 @@ impl TextLayout {
 
     /// Reflow the same displayed content revision, retaining styles, links and disclosure label.
     pub(super) fn rewrap(&self, width: u16) -> Self {
-        self.reflow(width, self.inline_images.clone())
+        self.reflow(width, self.inline_images.clone(), self.attachments.clone())
     }
 
     pub(super) fn for_search(self: Arc<Self>) -> Arc<Self> {
-        if self.inline_images.is_empty() {
+        if self.inline_images.is_empty() && self.attachments.is_none() {
             self
         } else {
-            Arc::new(self.reflow(self.width, Vec::new()))
+            Arc::new(self.reflow(self.width, Vec::new(), None))
         }
     }
 
-    fn reflow(&self, width: u16, images: Vec<images::InlineImage>) -> Self {
+    fn reflow(
+        &self,
+        width: u16,
+        images: Vec<images::InlineImage>,
+        attachments: Option<attachments::AttachmentStrip>,
+    ) -> Self {
         let mut layout = Self::from_logical(self.logical.clone(), width);
-        layout.has_markdown_images = self.has_markdown_images;
+        layout.has_inline_images = self.has_inline_images;
         images::place(&mut layout, images);
         if let Some(control) = &self.disclosure_control {
             layout = layout.with_control(control.label.clone(), control.anchor);
@@ -256,6 +265,9 @@ impl TextLayout {
         layout.image_left_aligned = self.image_left_aligned;
         if self.leading_blank_hidden {
             layout = layout.without_leading_blank_row();
+        }
+        if let Some(strip) = attachments {
+            attachments::place(&mut layout, strip);
         }
         if self.separated {
             layout.with_leading_separator()
@@ -894,7 +906,7 @@ impl TextLayout {
         let row = self.row_for_offset(offset);
         let target = row.saturating_add_signed(bias.saturating_neg());
         // A resize may briefly replace several rows at one offset with a single label.
-        if bias > 0 && !self.inline_images.is_empty() {
+        if bias > 0 && (!self.inline_images.is_empty() || self.attachments.is_some()) {
             let first = self.rows.partition_point(|r| r.source.start < offset);
             return target.max(first.min(row));
         }
@@ -1145,8 +1157,9 @@ impl TextLayout {
             image: None,
             tool_image: None,
             image_left_aligned: false,
-            has_markdown_images: false,
+            has_inline_images: false,
             inline_images: Vec::new(),
+            attachments: None,
             embedded_images: Vec::new(),
             logical,
             text,

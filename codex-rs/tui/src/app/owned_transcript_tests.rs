@@ -2344,6 +2344,81 @@ async fn fullscreen_composer_scrolls_without_moving_caret_or_transcript() -> Res
 }
 
 #[tokio::test]
+async fn submitted_attachment_thumbnails_remain_above_the_sent_prompt() -> Result<()> {
+    use crate::custom_terminal::test_support::last_rendered_buffer;
+    use crate::pets::ImageProtocol;
+    use crate::pets::PetImageSupport;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("image.png");
+    image::RgbImage::from_pixel(120, 80, image::Rgb([25, 100, 200])).save(&path)?;
+    let (mut app, mut events, mut ops) = make_test_app_with_channels().await;
+    app.configure_test_thread_quiet(ThreadId::new());
+    app.chat_widget
+        .set_pet_image_support_for_tests(PetImageSupport::Supported(ImageProtocol::Kitty));
+    app.chat_widget
+        .attach_images([path], ClipboardPasteContext::Composer);
+    app.chat_widget
+        .apply_external_edit("Compare [Image #1]".to_string());
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    tui.set_owned_screen(true)?;
+    let size = Size::new(60, 24);
+    tui.terminal.resize(size)?;
+    let mut frames = crate::tui::test_support::record_frame_requests(&mut tui);
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            app.render_chat_widget_frame(&mut tui, size)?;
+            if !tui.retained_images.is_empty() {
+                break;
+            }
+            frames.recv().await.unwrap();
+        }
+        Ok::<(), color_eyre::Report>(())
+    })
+    .await??;
+    let draft_pixels = tui.retained_images[0].image.pixels.clone();
+    app.chat_widget.handle_key_event(KeyCode::Enter.into());
+    assert!(
+        std::iter::from_fn(|| ops.try_recv().ok())
+            .any(|op| matches!(op, AppCommand::UserTurn { .. }))
+    );
+    while let Ok(event) = events.try_recv() {
+        if let AppEvent::InsertHistoryCell(cell) = event {
+            app.insert_history_cell(&mut tui, cell);
+        }
+    }
+    assert!(app.chat_widget.composer_text_with_pending().is_empty());
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            app.render_chat_widget_frame(&mut tui, size)?;
+            if !tui.retained_images.is_empty() {
+                break;
+            }
+            // This fixture has no backend connection to confirm its local workspace.
+            app.transcript_view.request_visible_images(
+                &tui.frame_requester(),
+                async { true },
+                /*streaming*/ None,
+            );
+            frames.recv().await.unwrap();
+        }
+        Ok::<(), color_eyre::Report>(())
+    })
+    .await??;
+    assert_eq!(tui.retained_images.len(), 1);
+    assert_eq!(tui.retained_images[0].image.pixels, draft_pixels);
+    let buffer = last_rendered_buffer(&tui.terminal);
+    let prompt_row = buffer_text(buffer)
+        .lines()
+        .position(|line| line.contains("Compare"))
+        .unwrap() as u16
+        + buffer.area.y;
+    assert!(tui.retained_images[0].area.bottom() < prompt_row);
+    tui.set_owned_screen(false)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn composer_thumbnails_follow_draft_deletion_and_resize() -> Result<()> {
     use crate::custom_terminal::test_support::last_rendered_buffer;
     use crate::pets::ImageProtocol;

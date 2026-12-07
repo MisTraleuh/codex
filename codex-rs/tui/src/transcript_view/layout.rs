@@ -230,8 +230,8 @@ impl TranscriptView {
         if let Some(layout) = self
             .snapshot()
             .and_then(|snapshot| snapshot.pinned.get(&key))
-            // Inline markdown images still refresh after selection releases.
-            .filter(|layout| self.selection.is_some() || !layout.has_markdown_images)
+            // Inline and attachment images still refresh after selection releases.
+            .filter(|layout| self.selection.is_some() || !layout.has_inline_images)
             .cloned()
         {
             if layout.tool_image.is_some() {
@@ -467,6 +467,14 @@ impl LayoutCache {
             let size = self.cell_size();
             images::attach(&mut layout, cell, protocol, size, &mut self.images);
         }
+        if let Some(protocol) = presentation.image_protocol
+            && let Some(user) = cell
+                .as_any()
+                .downcast_ref::<crate::history_cell::UserHistoryCell>()
+        {
+            let size = self.cell_size();
+            text::attachments::attach(&mut layout, cell, user, protocol, size, &mut self.images);
+        }
         let layout = if presentation.separated {
             layout.with_leading_separator()
         } else {
@@ -544,6 +552,7 @@ impl LayoutCache {
             entry.layout.text().len()
                 + entry.layout.mapping_bytes
                 + images::retained_bytes(&entry.layout)
+                + text::attachments::retained_bytes(&entry.layout)
                 + entry
                     .layout
                     .embedded_images

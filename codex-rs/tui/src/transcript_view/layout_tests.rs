@@ -181,6 +181,237 @@ fn recent_entries_are_reused_and_old_entries_are_evicted() {
 }
 
 #[tokio::test]
+async fn submitted_attachment_thumbnails_keep_reference_order_and_survive_reflow() {
+    use crate::history_cell::new_user_prompt;
+    use crate::pets::ImageProtocol;
+    use codex_protocol::user_input::TextElement;
+    use crossterm::event::KeyCode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let banner = dir.path().join("banner.png");
+    let portrait = dir.path().join("portrait.png");
+    let red = image::Rgba([255, 0, 0, 255]);
+    let blue = image::Rgba([0, 0, 255, 255]);
+    image::RgbaImage::from_pixel(400, 1, red)
+        .save(&banner)
+        .unwrap();
+    image::RgbaImage::from_pixel(4, 400, blue)
+        .save(&portrait)
+        .unwrap();
+    let message = "[Image #2] Compare [Image #1]";
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_user_prompt(
+        message.to_string(),
+        vec![
+            TextElement::new((0..10).into(), Some("[Image #2]".to_string())),
+            TextElement::new((19..29).into(), Some("[Image #1]".to_string())),
+        ],
+        vec![banner, portrait],
+        Vec::new(),
+    ))];
+    let area = Rect::new(3, 4, 48, 20);
+    for (protocol, cell_size) in [
+        (ImageProtocol::Kitty, None),
+        (ImageProtocol::KittyLocalFile, Some((10, 20))),
+        (ImageProtocol::Sixel, Some((10, 20))),
+    ] {
+        let mut view = TranscriptView {
+            cell_size,
+            ..Default::default()
+        };
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf, &cells);
+        let original = view.layout(&cells, 0).unwrap();
+        let fallback = buf.clone();
+        let raw = cells[0].raw_lines();
+        view.image_protocol = Some(protocol);
+        view.render(area, &mut buf, &cells);
+        let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while view.image_placements().len() < 2 {
+                view.request_visible_images(&frames, async { true }, None);
+                rx.recv().await.unwrap();
+                view.render(area, &mut buf, &cells);
+            }
+        })
+        .await
+        .unwrap();
+        let layout = view.layout(&cells, 0).unwrap();
+        assert_eq!(layout.text(), original.text());
+        assert_eq!(cells[0].raw_lines(), raw);
+        assert_eq!(layout.row_count(), original.row_count() + 4);
+        let searchable = Arc::clone(&layout).for_search();
+        assert_eq!(searchable.text(), original.text());
+        assert_eq!(searchable.row_count(), original.row_count());
+        assert_eq!(images::regions(&searchable).count(), 0);
+        assert!(searchable.has_inline_images);
+        let placements = view.image_placements();
+        assert_eq!(placements[0].area, Rect::new(area.x + 2, area.y + 1, 6, 3));
+        assert_eq!(placements[1].area, Rect::new(area.x + 9, area.y + 1, 6, 3));
+        assert!(
+            placements[0]
+                .image
+                .pixels
+                .pixels()
+                .any(|pixel| *pixel == blue)
+        );
+        assert!(
+            placements[1]
+                .image
+                .pixels
+                .pixels()
+                .any(|pixel| *pixel == red)
+        );
+        assert!(crate::transcript_view::tests::text(&buf).contains(message));
+        // A held document layout rewraps without reading or decoding the images again.
+        let narrow = layout.rewrap(15);
+        assert_eq!(images::regions(&narrow).count(), 1);
+        assert_eq!(narrow.text(), original.text());
+        let narrow_area = Rect::new(0, 0, 15, 20);
+        let mut narrow_buf = Buffer::empty(narrow_area);
+        narrow.render(narrow_area, &mut narrow_buf, /*start_row*/ 0);
+        assert!(crate::transcript_view::tests::text(&narrow_buf).contains("+1"));
+        let restored = narrow.rewrap(area.width);
+        assert_eq!(images::regions(&restored).count(), 2);
+        assert_eq!(restored.row_count(), layout.row_count());
+        assert_eq!(images::regions(&layout.rewrap(1)).count(), 0);
+
+        let user = cells[0]
+            .as_any()
+            .downcast_ref::<crate::history_cell::UserHistoryCell>()
+            .unwrap();
+        for hide_padding in [false, true] {
+            let mut controlled =
+                TextLayout::new(cells[0].transcript_hyperlink_lines(area.width), area.width);
+            if hide_padding {
+                controlled = controlled.without_leading_blank_row();
+            }
+            controlled = controlled.with_turn_disclosure("Details".into());
+            let control_row = controlled.disclosure_row().unwrap();
+            text::attachments::attach(
+                &mut controlled,
+                &cells[0],
+                user,
+                protocol,
+                cell_size,
+                &mut view.cache.images,
+            );
+            assert_eq!(controlled.disclosure_row(), Some(control_row + 4));
+            let region = images::regions(&controlled).next().unwrap().0;
+            assert_eq!(region, usize::from(!hide_padding));
+            let reflowed = controlled.rewrap(area.width);
+            assert_eq!(reflowed.disclosure_row(), controlled.disclosure_row());
+            assert_eq!(images::regions(&reflowed).next().unwrap().0, region);
+        }
+
+        // Find retains text without preview rows. Leaving its match restores the strip.
+        assert!(view.begin_select_mode(&cells));
+        view.handle_key(KeyCode::Char('/').into(), &cells).unwrap();
+        assert!(view.paste_search("Compare"));
+        while view.advance_search(&cells) {}
+        view.handle_key(KeyCode::Enter.into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        assert!(view.image_placements().is_empty());
+        view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        assert_eq!(view.image_placements().len(), 2);
+
+        // A viewport can start in a thumbnail; only the visible slice is painted.
+        view.jump_to_latest();
+        let short = Rect::new(7, 5, 48, 4);
+        view.render(short, &mut Buffer::empty(short), &cells);
+        let clipped = view.image_placements();
+        assert_eq!(clipped.len(), 2);
+        assert!(clipped.iter().all(|placement| placement.first_row > 0
+            && placement.area.intersection(short) == placement.area));
+
+        view.set_presentation(false, HistoryRenderMode::Raw);
+        view.render(area, &mut buf, &cells);
+        assert!(view.image_placements().is_empty());
+        view.set_presentation(false, HistoryRenderMode::Rich);
+        view.image_protocol = None;
+        view.render(area, &mut buf, &cells);
+        assert_eq!(buf, fallback);
+    }
+}
+
+#[tokio::test]
+async fn submitted_attachment_previews_respect_workspace_access_and_missing_files() {
+    use crate::history_cell::new_user_prompt;
+    use crate::pets::ImageProtocol;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("image.png");
+    image::RgbaImage::new(20, 20).save(&path).unwrap();
+    let area = Rect::new(0, 0, 40, 12);
+    for (local_paths, remote_urls, allowed, protocol, size) in [
+        (
+            vec![path.clone()],
+            Vec::new(),
+            false,
+            ImageProtocol::Kitty,
+            None,
+        ),
+        (
+            vec![dir.path().join("missing.png")],
+            Vec::new(),
+            true,
+            ImageProtocol::Kitty,
+            None,
+        ),
+        (
+            Vec::new(),
+            vec!["https://example.com/image.png".to_string()],
+            true,
+            ImageProtocol::Kitty,
+            None,
+        ),
+        (
+            vec![path.clone()],
+            Vec::new(),
+            true,
+            ImageProtocol::Sixel,
+            None,
+        ),
+    ] {
+        let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(new_user_prompt(
+            String::new(),
+            Vec::new(),
+            local_paths,
+            remote_urls,
+        ))];
+        let mut view = TranscriptView {
+            cell_size: size,
+            ..Default::default()
+        };
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf, &cells);
+        let fallback = buf.clone();
+        assert!(crate::transcript_view::tests::text(&buf).contains("[Image #1]"));
+        view.image_protocol = Some(protocol);
+        view.render(area, &mut buf, &cells);
+        let (frames, mut rx) = crate::tui::FrameRequester::test_channel();
+        view.request_visible_images(&frames, async move { allowed }, None);
+        // Only local files with a usable protocol can schedule a decode/access check.
+        if protocol == ImageProtocol::Kitty
+            && !cells[0]
+                .as_any()
+                .downcast_ref::<crate::history_cell::UserHistoryCell>()
+                .unwrap()
+                .local_image_paths
+                .is_empty()
+        {
+            tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            view.render(area, &mut buf, &cells);
+        }
+        assert!(view.image_placements().is_empty());
+        assert_eq!(buf, fallback);
+    }
+}
+
+#[tokio::test]
 async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     use crate::history_cell::AgentMarkdownCell;
     use crate::pets::ImageProtocol;
@@ -242,7 +473,7 @@ async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     let search = Arc::clone(&layout).for_search();
     assert_eq!(search.row_count(), original.row_count());
     assert_eq!(images::regions(&search).count(), 0);
-    assert!(search.has_markdown_images);
+    assert!(search.has_inline_images);
     assert_eq!(images::regions(&layout.rewrap(/*width*/ 1)).count(), 0);
 
     let preview = view.image_placements().last().unwrap().area;
