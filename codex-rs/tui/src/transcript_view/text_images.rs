@@ -70,7 +70,7 @@ pub(in crate::transcript_view) fn attach(
             });
         }
     }
-    layout.has_markdown_images = !images.is_empty();
+    layout.has_inline_images = !images.is_empty();
     place(layout, images);
 }
 

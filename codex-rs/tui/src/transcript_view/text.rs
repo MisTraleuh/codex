@@ -60,7 +60,7 @@ pub(crate) struct TextLayout {
     pub(super) image: Option<std::sync::Arc<crate::transcript_image::TranscriptImage>>,
     pub(super) tool_image: Option<Box<super::image_requests::Request>>,
     pub(super) image_left_aligned: bool,
-    pub(super) has_markdown_images: bool,
+    pub(super) has_inline_images: bool,
     inline_images: Vec<images::InlineImage>,
     attachments: Option<attachments::AttachmentStrip>,
     // Embedded images occupy presentation rows. Their distance from the end
@@ -248,10 +248,6 @@ impl TextLayout {
         }
     }
 
-    pub(super) fn has_attachment_previews(&self) -> bool {
-        self.attachments.is_some()
-    }
-
     fn reflow(
         &self,
         width: u16,
@@ -259,7 +255,7 @@ impl TextLayout {
         attachments: Option<attachments::AttachmentStrip>,
     ) -> Self {
         let mut layout = Self::from_logical(self.logical.clone(), width);
-        layout.has_markdown_images = self.has_markdown_images;
+        layout.has_inline_images = self.has_inline_images;
         images::place(&mut layout, images);
         if let Some(control) = &self.disclosure_control {
             layout = layout.with_control(control.label.clone(), control.anchor);
@@ -1161,7 +1157,7 @@ impl TextLayout {
             image: None,
             tool_image: None,
             image_left_aligned: false,
-            has_markdown_images: false,
+            has_inline_images: false,
             inline_images: Vec::new(),
             attachments: None,
             embedded_images: Vec::new(),

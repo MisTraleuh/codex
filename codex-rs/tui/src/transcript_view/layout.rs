@@ -231,10 +231,7 @@ impl TranscriptView {
             .snapshot()
             .and_then(|snapshot| snapshot.pinned.get(&key))
             // Inline and attachment images still refresh after selection releases.
-            .filter(|layout| {
-                self.selection.is_some()
-                    || (!layout.has_markdown_images && !layout.has_attachment_previews())
-            })
+            .filter(|layout| self.selection.is_some() || !layout.has_inline_images)
             .cloned()
         {
             if layout.tool_image.is_some() {

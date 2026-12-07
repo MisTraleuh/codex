@@ -39,6 +39,9 @@ pub(in crate::transcript_view) fn attach(
     let Some(style) = TileStyle::for_terminal(protocol, cell_size) else {
         return;
     };
+    // Keep this marker when Find temporarily removes the presentation rows, so
+    // leaving a retained search match can restore its attachment previews.
+    layout.has_inline_images = true;
     let (visible, _) =
         visible_thumbnails(layout.width.saturating_sub(3), user.local_image_paths.len());
     let mut ordered: Vec<_> = user.local_image_paths.iter().enumerate().collect();

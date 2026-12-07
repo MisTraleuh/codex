@@ -185,6 +185,7 @@ async fn submitted_attachment_thumbnails_keep_reference_order_and_survive_reflow
     use crate::history_cell::new_user_prompt;
     use crate::pets::ImageProtocol;
     use codex_protocol::user_input::TextElement;
+    use crossterm::event::KeyCode;
 
     let dir = tempfile::tempdir().unwrap();
     let banner = dir.path().join("banner.png");
@@ -242,6 +243,7 @@ async fn submitted_attachment_thumbnails_keep_reference_order_and_survive_reflow
         assert_eq!(searchable.text(), original.text());
         assert_eq!(searchable.row_count(), original.row_count());
         assert_eq!(images::regions(&searchable).count(), 0);
+        assert!(searchable.has_inline_images);
         let placements = view.image_placements();
         assert_eq!(placements[0].area, Rect::new(area.x + 2, area.y + 1, 6, 3));
         assert_eq!(placements[1].area, Rect::new(area.x + 9, area.y + 1, 6, 3));
@@ -301,7 +303,20 @@ async fn submitted_attachment_thumbnails_keep_reference_order_and_survive_reflow
             assert_eq!(images::regions(&reflowed).next().unwrap().0, region);
         }
 
+        // Find retains text without preview rows. Leaving its match restores the strip.
+        assert!(view.begin_select_mode(&cells));
+        view.handle_key(KeyCode::Char('/').into(), &cells).unwrap();
+        assert!(view.paste_search("Compare"));
+        while view.advance_search(&cells) {}
+        view.handle_key(KeyCode::Enter.into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        assert!(view.image_placements().is_empty());
+        view.handle_key(KeyCode::Char('q').into(), &cells).unwrap();
+        view.render(area, &mut buf, &cells);
+        assert_eq!(view.image_placements().len(), 2);
+
         // A viewport can start in a thumbnail; only the visible slice is painted.
+        view.jump_to_latest();
         let short = Rect::new(7, 5, 48, 4);
         view.render(short, &mut Buffer::empty(short), &cells);
         let clipped = view.image_placements();
@@ -458,7 +473,7 @@ async fn local_markdown_images_appear_at_their_labels_in_compact_replies() {
     let search = Arc::clone(&layout).for_search();
     assert_eq!(search.row_count(), original.row_count());
     assert_eq!(images::regions(&search).count(), 0);
-    assert!(search.has_markdown_images);
+    assert!(search.has_inline_images);
     assert_eq!(images::regions(&layout.rewrap(/*width*/ 1)).count(), 0);
 
     let preview = view.image_placements().last().unwrap().area;
