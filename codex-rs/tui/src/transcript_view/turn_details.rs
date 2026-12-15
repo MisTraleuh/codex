@@ -27,23 +27,64 @@ impl TurnRow {
         }
     }
 
+    pub(super) fn command_ids(&self) -> impl Iterator<Item = &str> {
+        let calls = match self {
+            Self::Tools(group) => group.calls.as_slice(),
+            _ => &[],
+        };
+        calls
+            .iter()
+            .filter(|call| call.command.is_some())
+            .map(|call| call.id.as_str())
+    }
+
     pub(crate) fn layout(
         &self,
         width: u16,
         expanded: bool,
         auxiliary: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
+        inspected: &std::collections::HashSet<String>,
+        active: Option<&dyn HistoryCell>,
     ) -> TextLayout {
         let Self::Tools(group) = self else {
             return TextLayout::new(auxiliary, width);
         };
         let mut lines = Vec::new();
+        let mut controls = Vec::new();
         if expanded {
             for call in &group.calls {
-                let call = call.replace(char::is_control, " ");
-                let line = Line::from(format!("      {call}")).dim();
-                lines.push(crate::history_cell::activity_preview::clipped_line(
-                    line, width,
-                ));
+                let label = call.label.replace(char::is_control, " ");
+                let open = inspected.contains(&call.id) || group.calls.len() == 1;
+                let arrow = if call.command.is_some() {
+                    if open { "▾" } else { "▸" }
+                } else {
+                    " "
+                };
+                if call.command.is_some() && group.calls.len() > 1 {
+                    controls.push((lines.len(), call.id.clone()));
+                }
+                // For a singleton the group's own label is the command control.
+                // Avoid a second, label-only row that would look independently clickable.
+                if group.calls.len() > 1 || call.command.is_none() {
+                    let line = if call.command.is_some() {
+                        format!("      {arrow} {label}")
+                    } else {
+                        format!("      {label}")
+                    };
+                    let line = Line::from(line).dim();
+                    lines.push(crate::history_cell::activity_preview::clipped_line(
+                        line, width,
+                    ));
+                }
+                if open && let Some(command) = &call.command {
+                    let live = active
+                        .and_then(|cell| cell.as_any().downcast_ref::<crate::exec_cell::ExecCell>())
+                        .and_then(|cell| cell.iter_calls().find(|c| c.call_id == command.call_id));
+                    lines.extend(
+                        live.unwrap_or(command)
+                            .inspection_lines(if group.calls.len() > 1 { 8 } else { 6 }),
+                    );
+                }
             }
         }
         lines.extend(auxiliary);
@@ -53,13 +94,14 @@ impl TurnRow {
         } else if group
             .calls
             .last()
-            .is_some_and(|call| call.starts_with("Search"))
+            .is_some_and(|call| call.label.starts_with("Search"))
         {
             "⌕"
         } else {
             "▸"
         };
         TextLayout::new(lines, width)
+            .with_command_controls(controls)
             .with_disclosure_control_at(format!("{arrow} {label}"), /*source_offset*/ 0)
     }
 }
@@ -71,6 +113,7 @@ pub(super) struct TurnDetails {
     start: usize,
     source: Option<(usize, Option<EntryKey>)>,
     live: (Vec<String>, Vec<String>),
+    live_calls: Vec<ToolCall>,
     pending: Vec<(usize, DynamicToolCallCell)>,
     indexed_snapshot: bool,
     // Counts before the mutable tail, which is rebuilt whenever live activity changes.
@@ -87,9 +130,36 @@ struct Entry {
 pub(crate) struct ToolGroup {
     anchor: Option<usize>,
     ids: Vec<String>,
-    calls: Vec<String>,
+    calls: Vec<ToolCall>,
     explored: usize,
     ran: usize,
+}
+
+#[derive(Clone)]
+struct ToolCall {
+    label: String,
+    id: String,
+    command: Option<crate::exec_cell::ExecCall>,
+}
+
+fn tool_calls(cell: &dyn HistoryCell) -> Vec<ToolCall> {
+    let mut commands = cell
+        .as_any()
+        .downcast_ref::<crate::exec_cell::ExecCell>()
+        .into_iter()
+        .flat_map(|cell| cell.iter_calls())
+        .filter(|call| !call.is_user_shell_command());
+    cell.tool_call_labels()
+        .into_iter()
+        .map(|label| {
+            let command = commands.next().cloned();
+            let id = command
+                .as_ref()
+                .map(|call| format!("command:{}", call.call_id))
+                .unwrap_or_default();
+            ToolCall { label, id, command }
+        })
+        .collect()
 }
 
 fn summary_ids(cell: &dyn HistoryCell) -> Vec<String> {
@@ -102,7 +172,7 @@ fn summary_ids(cell: &dyn HistoryCell) -> Vec<String> {
 
 impl ToolGroup {
     // Walk backwards so completion and phase information are known before folding a row.
-    fn push(&mut self, rows: &mut [Entry], index: usize, ids: Vec<String>, calls: Vec<String>) {
+    fn push(&mut self, rows: &mut [Entry], index: usize, ids: Vec<String>, calls: Vec<ToolCall>) {
         self.anchor = Some(index);
         let key = rows[index].key;
         rows[index].row = Some(TurnRow::Hidden);
@@ -145,7 +215,7 @@ impl ToolGroup {
                 _ => format!("Explored files · ran {ran} {noun}"),
             };
         }
-        let mut lines = calls.last().into_iter().flat_map(|last| last.lines());
+        let mut lines = calls.last().into_iter().flat_map(|last| last.label.lines());
         let mut label = lines
             .next()
             .unwrap_or_default()
@@ -191,7 +261,12 @@ impl TurnDetails {
         let rows = &mut rows[start..];
         let mut group = ToolGroup::default();
         if latest && !self.live.0.is_empty() {
-            group.push(rows, cells.len(), self.live.1.clone(), self.live.0.clone());
+            group.push(
+                rows,
+                cells.len(),
+                self.live.1.clone(),
+                self.live_calls.clone(),
+            );
         }
         let mut completion = None;
         let mut separator = None;
@@ -220,7 +295,7 @@ impl TurnDetails {
             }
             let markdown = any.downcast_ref::<AgentMarkdownCell>();
             let phase = markdown.and_then(|message| message.phase.as_ref());
-            let calls = cell.tool_call_labels();
+            let calls = tool_calls(cell.as_ref());
             if let Some(done) = any.downcast_ref::<FinalMessageSeparator>() {
                 // /review can complete another turn under the same prompt.
                 // A live timestamp can arrive immediately after an untimed replay marker.
@@ -289,7 +364,23 @@ impl TurnDetails {
             let Some(TurnRow::Tools(group)) = &mut entry.row else {
                 continue;
             };
-            for id in Arc::make_mut(group).ids.iter_mut().rev() {
+            let group = Arc::make_mut(group);
+            for call in &mut group.calls {
+                if call.command.is_some() {
+                    let count = counts.entry(call.id.clone()).or_insert_with(|| {
+                        self.prior_activity_counts
+                            .get(&call.id)
+                            .copied()
+                            .unwrap_or_default()
+                    });
+                    let original = call.id.clone();
+                    if *count > 0 {
+                        call.id = format!("repeat:{count}:{original}");
+                    }
+                    *count += 1;
+                }
+            }
+            for id in group.ids.iter_mut().rev() {
                 if !id.starts_with("summary:") {
                     continue;
                 }
@@ -365,6 +456,10 @@ impl TranscriptView {
             self.release_live_reading();
             self.turn_details = enabled.then(TurnDetails::default);
         }
+        // A grouped live command can be anchored in an older immutable cell. Refresh
+        // retained input/output while it is inspected, even when its label is unchanged.
+        let refresh_live_command = !self.disclosure.expanded.is_empty()
+            && active.is_some_and(|cell| cell.as_any().is::<crate::exec_cell::ExecCell>());
         let snapshot = self
             .selection
             .as_ref()
@@ -394,11 +489,16 @@ impl TranscriptView {
             .map(|cell| (cell.tool_call_labels(), summary_ids(cell)))
             .unwrap_or_default();
         let finished_tool = details.pending.iter().any(|(_, tool)| !tool.is_active());
-        if details.source == Some(source) && details.live == live && !finished_tool {
+        if details.source == Some(source)
+            && details.live == live
+            && !finished_tool
+            && !refresh_live_command
+        {
             return;
         }
         if replaced_history.is_none() {
             details.live = live;
+            details.live_calls = active.map(tool_calls).unwrap_or_default();
         }
         let mut start = details.start;
         if finished_tool

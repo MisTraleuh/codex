@@ -73,6 +73,8 @@ pub(crate) struct TextLayout {
     pub(super) disclosure: bool,
     leading_blank_hidden: bool,
     disclosure_control: Option<DisclosureControl>,
+    // Source offsets of independently inspectable command summary rows.
+    command_controls: Vec<(usize, String)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -257,6 +259,7 @@ impl TextLayout {
             })
             .unwrap_or_else(|| Self::from_logical(self.logical.clone(), width));
         layout.has_markdown_images = self.has_markdown_images;
+        layout.command_controls = self.command_controls.clone();
         images::place(&mut layout, images);
         if let Some(control) = &self.disclosure_control {
             layout = layout.with_control(control.label.clone(), control.anchor);
@@ -805,6 +808,35 @@ impl TextLayout {
         )
     }
 
+    pub(super) fn with_command_controls(mut self, controls: Vec<(usize, String)>) -> Self {
+        let offsets: Vec<_> = self
+            .text
+            .split('\n')
+            .scan(0, |offset, line| {
+                let start = *offset;
+                *offset += line.len() + 1;
+                Some(start)
+            })
+            .collect();
+        self.command_controls = controls
+            .into_iter()
+            .filter_map(|(line, id)| offsets.get(line).map(|offset| (*offset, id)))
+            .collect();
+        self
+    }
+
+    pub(super) fn command_controls(&self) -> impl Iterator<Item = (usize, &str)> {
+        self.command_controls
+            .iter()
+            .map(|(offset, id)| (self.row_for_offset(*offset), id.as_str()))
+    }
+
+    pub(super) fn command_control_at(&self, row: usize) -> Option<(&str, Range<u16>)> {
+        let (_, id) = self.command_controls().find(|(at, _)| *at == row)?;
+        let end = line_width(&self.rows.get(row)?.line.line).min(usize::from(self.width)) as u16;
+        Some((id, 6.min(end)..end))
+    }
+
     pub(super) fn disclosure_row(&self) -> Option<usize> {
         self.disclosure_control.as_ref().map(|control| control.row)
     }
@@ -1274,6 +1306,7 @@ impl TextLayout {
             disclosure: false,
             leading_blank_hidden: false,
             disclosure_control: None,
+            command_controls: Vec::new(),
         }
     }
 }
