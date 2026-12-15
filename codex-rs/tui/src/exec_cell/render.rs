@@ -359,6 +359,67 @@ impl HistoryCell for ExecCell {
     }
 }
 
+impl ExecCall {
+    /// Inspect retained command data without applying the compact preview's line limit.
+    pub(crate) fn inspection_lines(&self, indent: usize) -> Vec<HyperlinkLine> {
+        fn block(text: &str, indent: usize) -> Vec<HyperlinkLine> {
+            let gutter = " ".repeat(indent);
+            let mut copy = crate::markdown_copy::CopyLine::default();
+            copy.code = true;
+            copy.code_source = Some(std::sync::Arc::from(text));
+            let copy = std::sync::Arc::new(copy);
+            text.split('\n')
+                .map(|raw| {
+                    let line = ansi_escape_line(raw);
+                    let mut source = LogicalLineSource::from_line(&line);
+                    source.copy = Some(copy.clone());
+                    source.wrap_policy = crate::terminal_hyperlinks::LineWrapPolicy::Hard;
+                    source.prefix_bytes = indent;
+                    source.continuation_indent = Line::from(gutter.clone());
+                    let mut spans = vec![Span::raw(gutter.clone())];
+                    spans.extend(line.spans);
+                    let mut line = HyperlinkLine::from(Line::from(spans));
+                    line.source = Some(source);
+                    line
+                })
+                .collect()
+        }
+        let heading_indent = " ".repeat(indent);
+        let mut lines = vec![Line::from(format!("{heading_indent}Command")).bold().into()];
+        lines.extend(block(&strip_bash_lc_and_escape(&self.command), indent + 2));
+        let state = match (&self.output, self.duration) {
+            (Some(output), Some(_)) if output.exit_code == 0 => {
+                format!("Output · completed · exit {}", output.exit_code)
+            }
+            (Some(output), Some(_)) => format!("Output · failed · exit {}", output.exit_code),
+            (_, None) => "Output · running · exit unavailable".into(),
+            _ => "Output · finished · exit unavailable".into(),
+        };
+        lines.push(Line::from(format!("{heading_indent}{state}")).bold().into());
+        if let Some(output) = &self.output {
+            // Live head/tail buffers carry their own omission marker. Final recorded output
+            // can also contain an upstream truncation notice; neither is discarded here.
+            let output = output.transcript_lines().join("\n");
+            if output.is_empty() {
+                lines.push(
+                    Line::from(format!("{}(no recorded output)", " ".repeat(indent + 2)))
+                        .dim()
+                        .into(),
+                );
+            } else {
+                lines.extend(block(&output, indent + 2));
+            }
+        } else {
+            lines.push(
+                Line::from(format!("{}(no recorded output)", " ".repeat(indent + 2)))
+                    .dim()
+                    .into(),
+            );
+        }
+        lines
+    }
+}
+
 impl ExecCell {
     fn output_ellipsis_text(omitted: usize) -> String {
         let noun = if omitted == 1 { "line" } else { "lines" };

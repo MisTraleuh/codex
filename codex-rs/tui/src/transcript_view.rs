@@ -7,6 +7,8 @@
 
 mod activity;
 mod bookmark;
+#[cfg(test)]
+mod command_inspection_tests;
 mod composer_gap;
 mod copy_mode;
 mod disclosure;
@@ -622,9 +624,10 @@ impl TranscriptView {
     ) -> bool {
         if let Some(row) = summary {
             let bidi_layout = self.bidi_layout;
+            let inspected = self.disclosure.expanded.clone();
             self.sync_live_layout(width, key, |width| {
                 let lines = bidi::session_lines(auxiliary(width), bidi_layout);
-                Some(row.layout(width, expanded, lines))
+                Some(row.layout(width, expanded, lines, &inspected, active))
             })
         } else {
             let mode = self.mode;

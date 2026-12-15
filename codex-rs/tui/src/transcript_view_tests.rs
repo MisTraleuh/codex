@@ -1468,9 +1468,16 @@ fn parked_screen(
     cells: &[Arc<dyn HistoryCell>],
     active: Option<&dyn HistoryCell>,
 ) -> String {
-    let area = Rect::new(
-        /*x*/ 0, /*y*/ 0, /*width*/ 40, /*height*/ 8,
-    );
+    parked_screen_with_height(view, cells, active, 8)
+}
+
+fn parked_screen_with_height(
+    view: &mut TranscriptView,
+    cells: &[Arc<dyn HistoryCell>],
+    active: Option<&dyn HistoryCell>,
+    height: u16,
+) -> String {
+    let area = Rect::new(0, 0, 40, height);
     let mut buf = Buffer::empty(area);
     let summary = view.sync_live_tool_summary(cells, /*enabled*/ true, active);
     view.sync_tool_tail(
@@ -1599,6 +1606,12 @@ fn late_command_completion_keeps_tool_groups_independent() {
             /*animations_enabled*/ false,
         )
     };
+    // A single command opens directly to input/output, requiring a taller viewport.
+    let parked_screen = |view: &mut TranscriptView,
+                         cells: &[Arc<dyn HistoryCell>],
+                         active: Option<&dyn HistoryCell>| {
+        parked_screen_with_height(view, cells, active, 24)
+    };
     let mut view = TranscriptView::default();
     let running = command();
     let mut cells: Vec<Arc<dyn HistoryCell>> = Vec::new();
@@ -1624,7 +1637,11 @@ fn late_command_completion_keeps_tool_groups_independent() {
     );
     insta::assert_snapshot!(independent, @r"
         ▾ Running check
-          Running check
+          Command
+            check
+          Output · running · exit
+    unavailable
+            (no recorded output)
 
     • Checking the result.
         ▸ Ran check
@@ -1918,7 +1935,13 @@ fn live_search_group_keeps_its_summary_in_the_parked_pane() {
     let (summary, expanded) =
         view.sync_live_tool_summary(&[], /*enabled*/ true, Some(&command));
     view.sync_live_layout(/*width*/ 40, /*key*/ None, |width| {
-        Some(summary.unwrap().layout(width, expanded, Vec::new()))
+        Some(summary.unwrap().layout(
+            width,
+            expanded,
+            Vec::new(),
+            &std::collections::HashSet::new(),
+            Some(&command),
+        ))
     });
     assert!(view.unseen_activity);
     assert!(!view.current_tail_is_visible(&[]));
@@ -1949,7 +1972,7 @@ fn live_search_group_keeps_its_summary_in_the_parked_pane() {
         ⌕ Searching for TODO in src
         ⌕ 2 tool calls · Searching for FIXME
         ▾ 2 tool calls · Searching for FIXME
-          Searching for TODO in src
-          Searching for FIXME in src
+          ▸ Searching for TODO in src
+          ▸ Searching for FIXME in src
     ");
 }

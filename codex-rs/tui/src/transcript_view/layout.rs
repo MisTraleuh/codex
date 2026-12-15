@@ -362,7 +362,13 @@ impl TranscriptView {
                         self.disclosure.expanded.extend(ids.iter().cloned());
                     }
                     return Some(self.cache.get(cell, width, presentation, || {
-                        row.layout(width, presentation.expanded, Vec::new())
+                        row.layout(
+                            width,
+                            presentation.expanded,
+                            Vec::new(),
+                            &self.disclosure.expanded,
+                            None,
+                        )
                     }));
                 }
                 _ => return Some(Arc::new(TextLayout::new(Vec::new(), width))),
